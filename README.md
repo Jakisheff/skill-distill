@@ -44,7 +44,7 @@ students work with `tmux attach -t distill-<task>`.
 |---|---|
 | `skills/skill-distill/SKILL.md` | the loop the teacher follows |
 | `skills/skill-distill/scripts/distill.py` | run bookkeeping: `init`, `trial`, `status`, `wait`, `evidence`, `verdict`, `ledger`, `report`, `accept` |
-| `skills/skill-distill/scripts/extract_session.py` | Claude Code, Codex, omp and OpenCode logs → readable summaries |
+| `skills/skill-distill/scripts/extract_session.py` | Claude Code, Codex, omp and OpenCode logs (run stream + `session export`) → readable summaries |
 | `skills/skill-distill/scripts/capture_web.py` | serve a web app, drive it in headless Chromium, save screenshots and errors |
 | `skills/skill-distill/adapters/` | one script per student harness: omp, pi, Codex, Claude Code, opencode |
 | `skills/skill-distill/templates/student-skill/` | the starting shape of a produced skill |
@@ -70,7 +70,7 @@ students work with `tmux attach -t distill-<task>`.
 | Codex CLI | tested as the teacher; as a student needs a provider in `STUDENT_ARGS` |
 | Claude Code | written; open models need `ANTHROPIC_BASE_URL` to an Anthropic-compatible server |
 | pi | written, untested |
-| opencode | headless JSON trace supported |
+| opencode | headless JSON trace and `session export` (teacher side, `--current opencode`) supported |
 
 ## License
 

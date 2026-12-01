@@ -7,16 +7,17 @@ Supported logs (auto-detected):
   codex-exec  `codex exec --json` stdout
   omp         oh-my-pi / pi session    ~/.omp/agent/sessions/<slug>/*.jsonl
   opencode    `opencode run --format json` stdout
+  opencode-export `opencode session export` JSON (includes user turns)
 
 Usage:
   extract_session.py LOG [-o reference.md] [--json reference.json]
-  extract_session.py --current claude|codex|omp --cwd DIR [-o ...]   # newest session for DIR
+  extract_session.py --current claude|codex|omp|opencode --cwd DIR [-o ...]   # newest session for DIR
 
 System, developer and harness-injected text (AGENTS.md, CLAUDE.md, <system-reminder>, environment
 context) is dropped: it is private to the machine and is not part of what the agent did.
 Long tool outputs are clipped in the summary only; the original log is never modified.
 """
-import argparse, glob, json, os, re, sys
+import argparse, glob, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
 
 CLIP_CMD = 600      # chars of a command / tool input shown per step
@@ -192,8 +193,55 @@ def parse_opencode(rows):
             yield ("session_error", message or "Unknown OpenCode error")
 
 
+def parse_opencode_export(doc):
+    """`opencode session export` JSON: one object with info + messages.
+
+    Unlike `opencode run --format json` stdout, the export contains the user
+    turns, which is what a reference (teacher side) needs. Tool parts carry
+    the name in `name` and the tool output in `state.content` here, where the
+    run stream uses `tool` and `state.output`.
+    """
+    for m in doc.get("messages") or []:
+        kind = m.get("type")
+        if kind == "user":
+            if (m.get("text") or "").strip():
+                yield ("user", m["text"])
+        elif kind == "assistant":
+            for p in m.get("content") or []:
+                pt = p.get("type")
+                if pt == "text" and (p.get("text") or "").strip():
+                    yield ("assistant", p["text"])
+                elif pt == "reasoning" and (p.get("text") or "").strip():
+                    yield ("reasoning", p["text"])
+                elif pt == "tool":
+                    state = p.get("state") or {}
+                    failed = state.get("status") == "error"
+                    yield ("tool", p.get("name") or p.get("tool"), state.get("input"))
+                    out = (state.get("error") if failed else
+                           (state.get("output") or state.get("content"))) or ""
+                    yield ("result", out, failed)
+
+
+def _maybe_export(path):
+    """An `opencode session export` file is one JSON object, not JSONL."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if not text.lstrip().startswith("{"):
+        return None
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(doc, dict) and "messages" in doc and "info" in doc:
+        return doc
+    return None
+
+
 PARSERS = {"claude": parse_claude, "codex": parse_codex, "codex-exec": parse_codex_exec,
-           "omp": parse_omp, "opencode": parse_opencode}
+           "omp": parse_omp, "opencode": parse_opencode,
+           "opencode-export": parse_opencode_export}
 
 PATH_KEYS = ("file_path", "path", "filePath", "notebook_path")
 
@@ -214,9 +262,14 @@ def files_from(name, args):
 
 
 def summarize(path, fmt=None):
-    rows = read_jsonl(path)
-    fmt = fmt or detect(rows)
-    events = list(PARSERS[fmt](rows))
+    doc = _maybe_export(path)
+    if doc is not None:
+        fmt = fmt or "opencode-export"
+        events = list(PARSERS[fmt](doc))
+    else:
+        rows = read_jsonl(path)
+        fmt = fmt or detect(rows)
+        events = list(PARSERS[fmt](rows))
     task = next((e[1] for e in events if e[0] == "user"), "")
     finals = [e[1] for e in events if e[0] == "assistant"]
     steps, failures, session_errors, files, n_tools, n_err = [], [], [], set(), 0, 0
@@ -225,6 +278,8 @@ def summarize(path, fmt=None):
             steps.append(f"**user:** {clip(e[1], 1500)}")
         elif e[0] == "assistant":
             steps.append(f"**agent:** {clip(e[1], 1200)}")
+        elif e[0] == "reasoning":
+            steps.append(f"**thought:** {clip(e[1], 800)}")
         elif e[0] == "tool":
             n_tools += 1
             files |= files_from(e[1], e[2])
@@ -292,6 +347,8 @@ def current(kind, cwd):
     if kind == "claude":
         slug = re.sub(r"[^A-Za-z0-9]", "-", cwd)
         cands = glob.glob(str(home / ".claude/projects" / slug / "*.jsonl"))
+    elif kind == "opencode":
+        return current_opencode(cwd)
     elif kind == "omp":
         cands = glob.glob(str(home / ".omp/agent/sessions/*/*.jsonl"))
         cands = [c for c in cands if _first_cwd(c) == cwd]
@@ -301,6 +358,28 @@ def current(kind, cwd):
     if not cands:
         raise SystemExit(f"no {kind} session found for {cwd}")
     return max(cands, key=os.path.getmtime)
+
+
+def current_opencode(cwd):
+    """Newest opencode session for cwd, exported with `opencode session export`."""
+    r = subprocess.run(["opencode", "session", "list", "--format", "json"],
+                       capture_output=True, text=True, cwd=cwd)
+    try:
+        sessions = json.loads(r.stdout or "[]")
+    except json.JSONDecodeError:
+        raise SystemExit("opencode session list failed: " + (r.stderr or r.stdout or "")[:200])
+    real = os.path.realpath(cwd)
+    for s in sessions:  # list is newest first
+        if os.path.realpath(s.get("directory") or "") == real:
+            e = subprocess.run(["opencode", "session", "export", s["id"]],
+                               capture_output=True, text=True, cwd=cwd)
+            if e.returncode == 0 and e.stdout.strip():
+                tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                                  encoding="utf-8")
+                tmp.write(e.stdout)
+                tmp.close()
+                return tmp.name
+    raise SystemExit(f"no opencode session found for {cwd}")
 
 
 def _first_cwd(path):
@@ -319,7 +398,7 @@ def _first_cwd(path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("log", nargs="?")
-    ap.add_argument("--current", choices=["claude", "codex", "omp"])
+    ap.add_argument("--current", choices=["claude", "codex", "omp", "opencode"])
     ap.add_argument("--cwd", default=os.getcwd())
     ap.add_argument("--format", choices=list(PARSERS))
     ap.add_argument("--compact", action="store_true", help="write a bounded summary for review")

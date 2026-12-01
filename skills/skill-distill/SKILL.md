@@ -25,7 +25,7 @@ Get these from the conversation. Ask only for what is missing and cannot be work
 | input | default |
 |---|---|
 | student harness + model | must be named by the user. Check that it answers before going further (step 1) |
-| reference session | the current session: `scripts/extract_session.py --current claude --cwd <dir>` (or `codex`, `omp`) |
+| reference session | the current session: `scripts/extract_session.py --current claude --cwd <dir>` (or `codex`, `omp`, `opencode`) |
 | task prompt | the first user message of the reference, verbatim. Do not improve it: the student gets the same prompt |
 | starting state | the git commit the reference started from (`git rev-list -1 --before=<session start> HEAD`), or `empty` |
 | where the reference's result lives | the reference's working directory |
